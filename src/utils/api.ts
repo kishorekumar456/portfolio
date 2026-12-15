@@ -20,12 +20,22 @@ export interface ContactApiError {
 
 export type ContactApiResponse = ContactApiSuccess | ContactApiError;
 
-export function getApiBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_URL;
-  if (typeof configured === 'string' && configured.trim().length > 0) {
-    return configured.trim().replace(/\/+$/, '');
+export function normalizeApiBaseUrl(raw: string | undefined): string {
+  if (typeof raw !== 'string') {
+    return '';
   }
-  return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return '';
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return `https://${trimmed}`;
+}
+
+export function getApiBaseUrl(): string {
+  return normalizeApiBaseUrl(import.meta.env.VITE_API_URL);
 }
 
 export async function submitContactForm(payload: ContactPayload): Promise<ContactApiResponse> {
@@ -40,12 +50,34 @@ export async function submitContactForm(payload: ContactPayload): Promise<Contac
     body: JSON.stringify(payload),
   });
 
-  const body = (await response.json()) as ContactApiResponse;
+  const rawText = await response.text();
+  let body: ContactApiResponse | null = null;
+  try {
+    body = JSON.parse(rawText) as ContactApiResponse;
+  } catch {
+    body = null;
+  }
+
+  if (!body) {
+    if (!baseUrl && (response.status === 404 || response.status === 405)) {
+      return {
+        ok: false,
+        message:
+          'Backend API URL is not configured for this frontend. Set VITE_API_URL in Vercel and redeploy.',
+      };
+    }
+    return {
+      ok: false,
+      message: `Server returned an unexpected response (HTTP ${response.status}). Please try again in a moment.`,
+    };
+  }
+
   if (!response.ok && body.ok !== false) {
     return {
       ok: false,
       message: 'Unable to submit message. Please try again.',
     };
   }
+
   return body;
 }

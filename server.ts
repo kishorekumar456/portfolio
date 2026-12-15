@@ -2,7 +2,7 @@ import path from 'node:path';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
-import { getDatabaseStatus, saveContactMessage } from './server/contactService.ts';
+import { checkDatabaseHealth, saveContactMessage } from './server/contactService.ts';
 import { validateContactInput } from './src/utils/contactValidation.ts';
 
 dotenv.config();
@@ -24,20 +24,55 @@ function isRateLimited(ip: string): boolean {
   return false;
 }
 
+function normalizeOrigin(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return '';
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    return new URL(withScheme).origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 function buildAllowedOrigins(): string[] {
   const configured = (process.env.CORS_ORIGIN || '')
     .split(',')
-    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .map(normalizeOrigin)
     .filter(Boolean);
 
   const defaults = [
     'http://localhost:3000',
     'http://127.0.0.1:3000',
     'http://localhost:5173',
-    (process.env.APP_URL?.trim() || '').replace(/\/+$/, ''),
+    normalizeOrigin(process.env.APP_URL || ''),
   ].filter(Boolean);
 
   return Array.from(new Set([...configured, ...defaults]));
+}
+
+function isOriginAllowed(origin: string, allowedOrigins: string[]): boolean {
+  const normalized = normalizeOrigin(origin);
+  if (!normalized) {
+    return false;
+  }
+  if (allowedOrigins.includes(normalized)) {
+    return true;
+  }
+  // Allow Vercel/Netlify preview or production origins when CORS_ORIGIN is not strictly pinned
+  if (!process.env.CORS_ORIGIN?.trim()) {
+    try {
+      const host = new URL(normalized).hostname.toLowerCase();
+      if (host.endsWith('.vercel.app') || host.endsWith('.netlify.app')) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 async function createServer() {
@@ -53,11 +88,11 @@ async function createServer() {
           callback(null, true);
           return;
         }
-        if (allowedOrigins.includes(origin)) {
+        if (isOriginAllowed(origin, allowedOrigins)) {
           callback(null, true);
           return;
         }
-        callback(new Error('Origin not allowed by CORS policy'));
+        callback(null, false);
       },
       methods: ['GET', 'POST', 'OPTIONS'],
       allowedHeaders: ['Content-Type'],
@@ -66,12 +101,13 @@ async function createServer() {
 
   app.use(express.json({ limit: '16kb' }));
 
-  app.get('/api/health', (_req, res) => {
-    const db = getDatabaseStatus();
+  app.get('/api/health', async (_req, res) => {
+    const db = await checkDatabaseHealth();
     res.status(200).json({
       ok: true,
       service: 'nagadevi-portfolio-api',
-      database: db.configured ? (db.connected ? 'mongodb-connected' : 'mongodb-configured') : 'preview-local',
+      database: db.status,
+      ...(db.hint ? { hint: db.hint } : {}),
       timestamp: new Date().toISOString(),
     });
   });

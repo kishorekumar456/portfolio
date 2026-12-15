@@ -36,10 +36,54 @@ const ContactMessageModel =
 
 let mongoConnectionPromise: Promise<typeof mongoose> | null = null;
 
+function cleanMongoUri(raw: string | undefined): string {
+  if (!raw) {
+    return '';
+  }
+  const cleaned = raw
+    .trim()
+    .replace(/^MONGODB_URI=/i, '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '');
+
+  if (/^MY_/i.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
+function isValidMongoScheme(uri: string): boolean {
+  return /^mongodb(\+srv)?:\/\//i.test(uri);
+}
+
+function classifyMongoError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  if (lower.includes('bad auth') || lower.includes('authentication failed')) {
+    return 'auth-failed: Check MongoDB Atlas username and URL-encoded password.';
+  }
+  if (lower.includes('invalid scheme') || lower.includes('uri')) {
+    return 'invalid-uri: MONGODB_URI must start with mongodb:// or mongodb+srv://.';
+  }
+  if (
+    lower.includes('server selection') ||
+    lower.includes('whitelist') ||
+    lower.includes('timed out') ||
+    lower.includes('enotfound') ||
+    lower.includes('econnrefused')
+  ) {
+    return 'network-blocked: In MongoDB Atlas -> Network Access, allow 0.0.0.0/0 so Render can connect.';
+  }
+  return 'connection-error: Check MONGODB_URI and MongoDB Atlas cluster status.';
+}
+
 async function ensureMongoConnection(): Promise<boolean> {
-  const uri = process.env.MONGODB_URI?.trim();
+  const uri = cleanMongoUri(process.env.MONGODB_URI);
   if (!uri) {
     return false;
+  }
+  if (!isValidMongoScheme(uri)) {
+    throw new Error('Invalid scheme in MONGODB_URI');
   }
 
   if (mongoose.connection.readyState === 1) {
@@ -129,10 +173,28 @@ export async function saveContactMessage(payload: ContactPayload): Promise<Saved
   return saveToLocalStore(payload);
 }
 
-export function getDatabaseStatus(): { configured: boolean; connected: boolean } {
-  const configured = Boolean(process.env.MONGODB_URI?.trim());
-  return {
-    configured,
-    connected: configured && mongoose.connection.readyState === 1,
-  };
+export async function checkDatabaseHealth(): Promise<{
+  configured: boolean;
+  connected: boolean;
+  status: 'mongodb-connected' | 'mongodb-error' | 'preview-local';
+  hint?: string;
+}> {
+  const uri = cleanMongoUri(process.env.MONGODB_URI);
+  const configured = Boolean(uri);
+  if (!configured) {
+    return { configured: false, connected: false, status: 'preview-local' };
+  }
+
+  try {
+    const connected = await ensureMongoConnection();
+    return {
+      configured: true,
+      connected,
+      status: connected ? 'mongodb-connected' : 'mongodb-error',
+    };
+  } catch (err) {
+    const hint = classifyMongoError(err);
+    console.error('MongoDB health check failed:', hint);
+    return { configured: true, connected: false, status: 'mongodb-error', hint };
+  }
 }
