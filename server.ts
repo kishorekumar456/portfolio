@@ -27,14 +27,14 @@ function isRateLimited(ip: string): boolean {
 function buildAllowedOrigins(): string[] {
   const configured = (process.env.CORS_ORIGIN || '')
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
   const defaults = [
     'http://localhost:3000',
     'http://127.0.0.1:3000',
     'http://localhost:5173',
-    process.env.APP_URL?.trim() || '',
+    (process.env.APP_URL?.trim() || '').replace(/\/+$/, ''),
   ].filter(Boolean);
 
   return Array.from(new Set([...configured, ...defaults]));
